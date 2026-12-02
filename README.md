@@ -12,7 +12,7 @@ It is the retrieval layer that makes an LLM tier cheap: it hands the model small
 
 | Module | Role |
 |---|---|
-| `src/chunker/` | cAST tree-sitter chunking (12 languages, window fallback) — function-granular chunks with symbol-chain headers |
+| `src/chunker/` | cAST tree-sitter chunking (14 grammars incl. Kotlin and Swift, window fallback) — function-granular chunks with symbol-chain headers |
 | `src/db.ts` | SQLite schema: chunks, BM25F FTS (symbols/subtokens/body weighted), vectors (sqlite-vec), symbol graph |
 | `src/search/` | `query()` — ontology.expand → BM25F + vector kNN + exact → RRF(k=60) → rank-adjust → graph cluster |
 | `src/symbols/` | defs/refs/calls/imports graph (tree-sitter tier + regex fallback) |

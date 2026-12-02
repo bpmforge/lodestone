@@ -4,6 +4,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+- **Kotlin and Swift**: `.kt`, `.kts` and `.swift` parse with the tree-sitter-wasms grammars. The chunker and graph see Kotlin classes, interfaces, objects and functions, and Swift classes, structs, enums, actors, extensions, protocols, `init` and functions.
+- **Graph from the tree for all 14 grammars**: refs, calls and imports for go, rust, java, c_sharp, ruby, php, c, cpp, kotlin and swift now come from the tree, not the regex tier, so refs are a cross-file xref there too and `isCrossFileGraphReliable()` is true for all of them. Imports cover Go import specs, Rust `use`, Java and C# imports/usings, Ruby `require`/`require_relative`, PHP `use`/`require`/`include`, C/C++ `#include`, Kotlin and Swift `import`.
+- **Call receivers**: `CallRow.receiver` (optional) holds the object or module a member call went through (`api.fetch()` -> `api`, `Helper::make()` -> `Helper`). Unqualified calls leave it unset.
+- **Fix**: a C/C++ `struct X` or `class X` with no body (a type use, as in `struct config *c`) is no longer counted as a definition of `X`.
+
 - **`@bpmforge/lodestone/graph` entry**: `extractGraph`, `languageForPath`, `EXT_TO_LANG` and `isCrossFileGraphReliable` with no SQLite, no sqlite-vec and no MCP SDK in their import graph (`graph-entry.test.ts` walks it). For consumers that store the graph themselves, such as RepoPulse's per-scan code index.
 - **Packaging**: `files` limits the package to `dist`, `ontology` and the docs (62 kB packed); `better-sqlite3`, `sqlite-vec`, `@modelcontextprotocol/sdk` and `zod` are optional peer dependencies (and dev dependencies here), so a graph-only consumer installs no native addon. The full library and the MCP server still need them installed.
 

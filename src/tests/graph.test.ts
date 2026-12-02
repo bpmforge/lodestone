@@ -359,7 +359,7 @@ func helper() {
     });
   });
 
-  it("swift (grammarless but regex-supported) produces defs via the regex tier", async () => {
+  it("swift parses with its grammar since W22-01 (no longer the regex tier)", async () => {
     const swiftSrc = `
 func outer() {
   helper()
@@ -369,7 +369,7 @@ func helper() {
 }
 `;
     const g = await extractGraph(swiftSrc, "App.swift");
-    expect(g.method).toBe("regex");
+    expect(g.method).toBe("tree-sitter");
     expect(g.defs).toContainEqual(
       expect.objectContaining({ symbol: "outer", kind: "function" }),
     );

@@ -99,20 +99,11 @@ def caller():
 });
 
 describe("computeDeadCode — low-confidence tier (regex-only refs)", () => {
-  it("marks a Go finding low-confidence, never high, given same-file-only refs", async () => {
-    // b.go references Helper by name (not a call — `Helper(` never appears)
-    // so the regex tier's same-file-only refs scan can't see the usage:
-    // this is exactly the false-positive shape the W3-04 caveat warns
-    // about. The def must still surface (so a human/LLM can double-check)
-    // but never claim high confidence.
-    // No leading blank line before `package main`: graph.ts's hybrid regex
-    // fallback re-derives line numbers from tree.rootNode.text (which
-    // trims leading whitespace) while defs keep the original content's
-    // line numbers — a leading blank line desyncs the two. That's a
-    // pre-existing quirk in symbols/graph.ts (out of this ticket's
-    // read-only-reuse scope, see handoff notes); avoiding it here keeps
-    // the fixture representative of a real Go file, which never starts
-    // with a blank line anyway.
+  it("a Go def referenced (not called) from another file is not reported (tree-sitter refs, W22-01)", async () => {
+    // b.go references Helper by name, never calling it. Before W22-01 Go
+    // refs came from the regex tier (same file only), so Helper surfaced as
+    // a low-confidence false positive; the tree now records the cross-file
+    // ref and isCrossFileGraphReliable() rates Go reliable.
     const aGo = `package main
 
 func Helper() int {
@@ -128,9 +119,7 @@ var ref = Helper
       { path: "src/b.go", content: bGo },
     ]);
 
-    const hit = findings.find((f) => f.symbol === "Helper");
-    expect(hit).toBeDefined();
-    expect(hit!.confidence).toBe("low");
+    expect(findings.find((f) => f.symbol === "Helper")).toBeUndefined();
   });
 
   it("a Go function called (not just referenced) cross-file is cleared via the calls scan", async () => {

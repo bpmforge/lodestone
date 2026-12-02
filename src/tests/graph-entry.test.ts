@@ -46,6 +46,8 @@ describe("graph entry (./graph)", () => {
     expect(g.defs.map((d) => d.symbol).sort()).toEqual(["a", "b"]);
     expect(g.calls).toContainEqual(expect.objectContaining({ caller: "a", callee: "b", line: 1 }));
     expect(isCrossFileGraphReliable("x.ts")).toBe(true);
-    expect(isCrossFileGraphReliable("x.go")).toBe(false);
+    // W22-01: Go has tree-sitter refs now; prose has no graph at all.
+    expect(isCrossFileGraphReliable("x.go")).toBe(true);
+    expect(isCrossFileGraphReliable("notes.md")).toBe(false);
   });
 });

@@ -4,10 +4,10 @@ import { Parser, Language } from "web-tree-sitter";
 
 /**
  * Extension -> tree-sitter-wasms grammar id. Only languages we ship an
- * adapter for in astChunk.ts are listed here; anything else (swift, kt,
- * md, mdx, ...) has no grammar wired and falls back to the window chunker.
- * That's by design — see LODESTONE_DESIGN.md §4 item 1 and the fallback
- * contract in fallback.ts.
+ * adapter for in astChunk.ts are listed here; anything else (md, mdx, ...)
+ * has no grammar wired and falls back to the window chunker. That's by
+ * design — see LODESTONE_DESIGN.md §4 item 1 and the fallback contract in
+ * fallback.ts. Kotlin and Swift use the grammars tree-sitter-wasms ships.
  */
 export const EXT_TO_LANG: Record<string, string> = {
   ".ts": "typescript",
@@ -29,6 +29,9 @@ export const EXT_TO_LANG: Record<string, string> = {
   ".cc": "cpp",
   ".cxx": "cpp",
   ".hpp": "cpp",
+  ".kt": "kotlin",
+  ".kts": "kotlin",
+  ".swift": "swift",
 };
 
 export function languageForPath(filePath: string): string | undefined {
