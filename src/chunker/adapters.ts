@@ -203,12 +203,83 @@ const C_LIKE_ADAPTER: LangAdapter = {
   unwrap: (node) => node,
   classify(node: Node): Classification | null {
     const containerLabel = C_CONTAINERS[node.type];
-    if (containerLabel) {
+    // `struct config *c` names a type without declaring it: only a
+    // specifier with a body is a definition.
+    if (containerLabel && node.childForFieldName("body")) {
       return { kind: "container", label: `${containerLabel} ${nameOf(node)}` };
     }
     if (node.type === "function_definition") {
       return { kind: "unit", label: extractCFunctionName(node) };
     }
+    return null;
+  },
+};
+
+// --- Kotlin (no field names in this grammar: names are positional) -------
+
+/** The first named child of one of `types`, or undefined. */
+function firstChildOf(node: Node, types: Set<string>): Node | undefined {
+  return namedChildrenOf(node).find((c) => types.has(c.type));
+}
+
+/** The keyword a declaration starts with (`class`, `interface`, `struct`,
+ *  `extension`, `enum`, ...): its first anonymous child that is a word. */
+function leadingKeyword(node: Node, fallback: string): string {
+  for (let i = 0; i < node.childCount; i++) {
+    const c = node.child(i);
+    if (c && !c.isNamed && /^[a-z]+$/.test(c.type)) return c.type;
+  }
+  return fallback;
+}
+
+const KOTLIN_TYPE_NAME = new Set(["type_identifier"]);
+const KOTLIN_FN_NAME = new Set(["simple_identifier"]);
+
+const KOTLIN_ADAPTER: LangAdapter = {
+  blockTypes: new Set(["statements"]),
+  unwrap: (node) => node,
+  classify(node: Node): Classification | null {
+    if (node.type === "class_declaration") {
+      const name = firstChildOf(node, KOTLIN_TYPE_NAME)?.text ?? "<anonymous>";
+      // `interface Api` and `enum class E` share the node type with `class`.
+      const kw = leadingKeyword(node, "class");
+      return { kind: "container", label: `${kw === "interface" ? "interface" : "class"} ${name}` };
+    }
+    if (node.type === "object_declaration") {
+      const name = firstChildOf(node, KOTLIN_TYPE_NAME)?.text ?? "<anonymous>";
+      return { kind: "container", label: `object ${name}` };
+    }
+    if (node.type === "function_declaration") {
+      return { kind: "unit", label: firstChildOf(node, KOTLIN_FN_NAME)?.text ?? "<anonymous>" };
+    }
+    return null;
+  },
+};
+
+// --- Swift ------------------------------------------------------------------
+
+const SWIFT_ADAPTER: LangAdapter = {
+  blockTypes: new Set(["statements"]),
+  unwrap: (node) => node,
+  classify(node: Node): Classification | null {
+    if (node.type === "class_declaration") {
+      // class, struct, enum, actor and extension all parse as this node; the
+      // keyword says which. An extension's name is the type it extends.
+      return {
+        kind: "container",
+        label: `${leadingKeyword(node, "class")} ${nameOf(node)}`,
+      };
+    }
+    if (node.type === "protocol_declaration") {
+      return { kind: "container", label: `protocol ${nameOf(node)}` };
+    }
+    if (
+      node.type === "function_declaration" ||
+      node.type === "protocol_function_declaration"
+    ) {
+      return { kind: "unit", label: nameOf(node) };
+    }
+    if (node.type === "init_declaration") return { kind: "unit", label: "init" };
     return null;
   },
 };
@@ -267,4 +338,6 @@ export const ADAPTERS: Record<string, LangAdapter> = {
   ),
   c: C_LIKE_ADAPTER,
   cpp: C_LIKE_ADAPTER,
+  kotlin: KOTLIN_ADAPTER,
+  swift: SWIFT_ADAPTER,
 };

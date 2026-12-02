@@ -1,6 +1,6 @@
 {
   "name": "@bpmforge/lodestone",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lodestone — CPU-only code index + retrieval engine: cAST chunking, BM25F, symbol graph, concept-ontology expansion, evidence packets. Library + MCP server.",
   "private": true,
   "license": "MIT",

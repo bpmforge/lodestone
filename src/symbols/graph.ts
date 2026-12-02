@@ -21,25 +21,25 @@ import { extractSymbols } from "./extractor.js";
  *   1. tree-sitter (accurate) — reuses the chunker's parser/grammar setup
  *      (read-only import, chunker itself is untouched) plus the same
  *      container/unit ADAPTERS used for chunk headers, so defs line up with
- *      what the chunker calls a symbol. Full caller/callee/import
- *      resolution is verified for TypeScript/TSX/JavaScript and Python
- *      (grammar node-type fields checked live — see graph.test.ts); for the
- *      other 8 grammars (go, rust, java, c_sharp, ruby, php, c, cpp) only
- *      defs are tree-sitter-derived (same generic adapter walk), refs/calls
- *      /imports for those fall through to the regex tier below.
+ *      what the chunker calls a symbol. Defs, refs, calls and imports all
+ *      come from the tree for all 14 grammars (ts, tsx, js, py, go, rust,
+ *      java, c_sharp, ruby, php, c, cpp, kotlin, swift); graph.test.ts and
+ *      graph-langs.test.ts check each against the live grammar. A member
+ *      call also records its receiver (`api.fetch()` -> receiver "api")
+ *      where the grammar exposes one.
  *   2. regex (fallback) — reuses the existing extractSymbols() regex
  *      patterns for defs, plus a light whole-word scan for refs/calls so a
- *      grammarless language (swift, kt, md) or a parse failure still
- *      produces a (lower-fidelity) graph instead of an empty one.
+ *      grammarless language (md) or a parse failure still produces a
+ *      (lower-fidelity) graph instead of an empty one.
  *
- * refs fidelity note: for the fully tree-sitter-verified languages
- * (ts/tsx/js/py) refs are a *global* name-based xref — every
- * identifier/type/property occurrence in a file is recorded regardless of
- * whether that file also defines the name, so `queryRefs("exportedFn")`
- * finds a call site in a different file. The regex tier's refs are
- * same-file-only (it only scans for names the current file itself defines)
- * — a cross-file-only usage of a def from a grammarless/parse-failed file
- * will look falsely unused. See HANDOFF note in the W3-04 ticket close.
+ * refs fidelity note: on the tree-sitter tier refs are a *global*
+ * name-based xref — every identifier/type/property leaf in a file is
+ * recorded whether or not that file also defines the name, so
+ * `queryRefs("exportedFn")` finds a call site in a different file. The
+ * regex tier's refs are same-file-only (it only scans for names the current
+ * file itself defines), so a cross-file-only usage of a def from a
+ * grammarless or parse-failed file will look falsely unused;
+ * isCrossFileGraphReliable() says which paths get the tree tier.
  */
 
 export interface DefRow {
@@ -61,6 +61,15 @@ export interface CallRow {
   callee: string;
   path: string;
   line: number;
+  /**
+   * The name the callee was reached through, when the grammar gives one and
+   * it is a plain name: `pkg` in `pkg.Fn()`, `api` in `api.fetch()`, `Foo` in
+   * `Foo::bar()`, `self`/`this` on a method of the enclosing type. Lets a
+   * consumer resolve the call against an import alias or a type instead of by
+   * name alone. Absent on an unqualified call or a computed receiver
+   * (`a().b()`, `x[0].c()`), and always absent on the regex tier.
+   */
+  receiver?: string;
 }
 
 export interface ImportRow {
@@ -259,6 +268,9 @@ const CALL_NODE: Record<string, Array<{ type: string; functionField: string }>> 
   c: [{ type: "call_expression", functionField: "function" }],
   cpp: [{ type: "call_expression", functionField: "function" }],
   java: [{ type: "method_invocation", functionField: "name" }],
+  // Kotlin and Swift: no field on the callee; it is the first named child.
+  kotlin: [{ type: "call_expression", functionField: "" }],
+  swift: [{ type: "call_expression", functionField: "" }],
   c_sharp: [{ type: "invocation_expression", functionField: "function" }],
   ruby: [{ type: "call", functionField: "method" }],
   php: [
@@ -269,11 +281,29 @@ const CALL_NODE: Record<string, Array<{ type: string; functionField: string }>> 
   ],
 };
 
-/** Languages whose refs and imports also come from the tree. The others in
- *  CALL_NODE get tree-sitter calls layered onto the regex tier, because
- *  their refs (field/simple identifiers) and imports are not modelled here
- *  yet. Keep in sync with graphReliability.ts. */
-const FULL_TREE_LANGS = new Set(["typescript", "tsx", "javascript", "python"]);
+/** Languages whose refs, calls and imports all come from the tree (every
+ *  grammar with an adapter, since W22-01: the 8 that took only calls from
+ *  the tree, plus Kotlin and Swift). Keep in sync with graphReliability.ts. */
+const FULL_TREE_LANGS = new Set(Object.keys(CALL_NODE));
+
+/** Identifier-like leaf types recorded as refs, per grammar (checked live,
+ *  graph-langs.test.ts). A def's own name node is excluded separately. */
+const REF_LEAF: Record<string, Set<string>> = {
+  typescript: new Set(["identifier", "type_identifier", "property_identifier"]),
+  tsx: new Set(["identifier", "type_identifier", "property_identifier"]),
+  javascript: new Set(["identifier", "type_identifier", "property_identifier"]),
+  python: new Set(["identifier", "type_identifier", "property_identifier"]),
+  go: new Set(["identifier", "field_identifier", "type_identifier", "package_identifier"]),
+  rust: new Set(["identifier", "field_identifier", "type_identifier"]),
+  java: new Set(["identifier", "type_identifier"]),
+  c_sharp: new Set(["identifier"]),
+  ruby: new Set(["identifier", "constant"]),
+  php: new Set(["name"]),
+  c: new Set(["identifier", "field_identifier", "type_identifier"]),
+  cpp: new Set(["identifier", "field_identifier", "type_identifier", "namespace_identifier"]),
+  kotlin: new Set(["simple_identifier", "type_identifier"]),
+  swift: new Set(["simple_identifier", "type_identifier"]),
+};
 
 /** A callee expression that is just a name. */
 const NAME_LEAF = new Set([
@@ -281,6 +311,8 @@ const NAME_LEAF = new Set([
   "field_identifier",
   "property_identifier",
   "name",
+  "simple_identifier",
+  "constant",
 ]);
 
 /** Member/attribute/path access node types, and the field holding the
@@ -309,7 +341,82 @@ function calleeName(fnNode: Node): string | undefined {
     const named = fnNode.childForFieldName(field);
     return named ? calleeName(named) : undefined;
   }
+  // Kotlin / Swift `a.b()`: navigation_expression -> navigation_suffix ->
+  // the name. Swift labels the parts (target/suffix); Kotlin does not.
+  if (fnNode.type === "navigation_expression") {
+    const suffix =
+      fnNode.childForFieldName("suffix") ?? fnNode.namedChild(fnNode.namedChildCount - 1);
+    return suffix ? calleeName(suffix) : undefined;
+  }
+  if (fnNode.type === "navigation_suffix") {
+    const named =
+      fnNode.childForFieldName("suffix") ??
+      namedChildrenOf(fnNode).find((c) => NAME_LEAF.has(c.type));
+    return named && NAME_LEAF.has(named.type) ? named.text : undefined;
+  }
   return undefined;
+}
+
+/** Where the receiver of a member call sits, per callee node type. */
+const RECEIVER_FIELD: Record<string, string> = {
+  member_expression: "object",
+  attribute: "object",
+  selector_expression: "operand",
+  scoped_identifier: "path",
+  qualified_identifier: "scope",
+  member_access_expression: "expression",
+};
+
+/** A receiver worth recording: a plain name, or self/this. */
+const RECEIVER_LEAF = new Set([
+  ...NAME_LEAF,
+  "namespace_identifier",
+  "package_identifier",
+  "type_identifier",
+  "this",
+  "self",
+  "self_expression",
+  "this_expression",
+  "variable_name",
+]);
+
+const RECEIVER_MAX = 100;
+
+function receiverText(node: Node | null | undefined): string | undefined {
+  if (!node || !RECEIVER_LEAF.has(node.type)) return undefined;
+  const text = node.text.replace(/^\$/, "");
+  return text.length > 0 && text.length <= RECEIVER_MAX ? text : undefined;
+}
+
+/** The receiver of a call, when the grammar gives one (see CallRow.receiver). */
+function receiverOf(call: Node, fnNode: Node | null): string | undefined {
+  // Java, Ruby and PHP put the receiver on the call node itself.
+  switch (call.type) {
+    case "method_invocation":
+    case "member_call_expression":
+    case "nullsafe_member_call_expression":
+      return receiverText(call.childForFieldName("object"));
+    case "call":
+      // Ruby `recv.m` (Python's `call` has no receiver field: its callee is
+      // an attribute, handled below).
+      if (call.childForFieldName("receiver"))
+        return receiverText(call.childForFieldName("receiver"));
+      break;
+    case "scoped_call_expression":
+      return receiverText(call.childForFieldName("scope"));
+  }
+  if (!fnNode) return undefined;
+  if (fnNode.type === "field_expression") {
+    // Rust names it `value`, C/C++ `argument`.
+    return receiverText(
+      fnNode.childForFieldName("value") ?? fnNode.childForFieldName("argument"),
+    );
+  }
+  if (fnNode.type === "navigation_expression") {
+    return receiverText(fnNode.childForFieldName("target") ?? fnNode.namedChild(0));
+  }
+  const field = RECEIVER_FIELD[fnNode.type];
+  return field ? receiverText(fnNode.childForFieldName(field)) : undefined;
 }
 
 /** Import-ish node types, per grammar id. Handled individually below since
@@ -322,6 +429,66 @@ const IMPORT_NODE: Record<string, ImportKind> = {
   python: "py-import",
 };
 
+/**
+ * Imports for the other grammars (W22-01): the node type that holds one, and
+ * how to read its target. Each yields the module or path as written: a Go
+ * import path, a Rust `use` path, a Java/Kotlin/C# qualified name, a Ruby
+ * `require` string, a PHP `use` name or include path, a C/C++ include, a
+ * Swift module. Resolution to a file is the consumer's.
+ */
+const OTHER_IMPORTS: Record<string, Record<string, (n: Node) => string[]>> = {
+  go: {
+    import_spec: (n) => texts(n.childForFieldName("path")),
+  },
+  rust: {
+    use_declaration: (n) => texts(n.childForFieldName("argument")),
+  },
+  java: {
+    import_declaration: (n) =>
+      texts(namedChildrenOf(n).find((c) => c.type === "scoped_identifier" || c.type === "identifier")),
+  },
+  c_sharp: {
+    using_directive: (n) =>
+      texts(namedChildrenOf(n).find((c) => c.type === "qualified_name" || c.type === "identifier")),
+  },
+  ruby: {
+    call: (n) => {
+      const method = n.childForFieldName("method")?.text;
+      if (method !== "require" && method !== "require_relative" && method !== "load") return [];
+      const args = n.childForFieldName("arguments");
+      const first = args ? namedChildrenOf(args)[0] : undefined;
+      return first?.type === "string" ? texts(first) : [];
+    },
+  },
+  php: {
+    namespace_use_clause: (n) =>
+      texts(namedChildrenOf(n).find((c) => c.type === "qualified_name" || c.type === "name")),
+    include_expression: (n) => stringArg(n),
+    include_once_expression: (n) => stringArg(n),
+    require_expression: (n) => stringArg(n),
+    require_once_expression: (n) => stringArg(n),
+  },
+  c: { preproc_include: (n) => texts(n.childForFieldName("path")) },
+  cpp: { preproc_include: (n) => texts(n.childForFieldName("path")) },
+  kotlin: {
+    import_header: (n) => texts(namedChildrenOf(n).find((c) => c.type === "identifier")),
+  },
+  swift: {
+    import_declaration: (n) => texts(namedChildrenOf(n).find((c) => c.type === "identifier")),
+  },
+};
+
+function texts(n: Node | null | undefined): string[] {
+  if (!n) return [];
+  const t = n.text.replace(/^[<'"`]|[>'"`]$/g, "").trim();
+  return t ? [t] : [];
+}
+
+function stringArg(n: Node): string[] {
+  const s = namedChildrenOf(n).find((c) => c.type === "string" || c.type === "encapsed_string");
+  return texts(s);
+}
+
 function stripQuotes(text: string): string {
   return text.replace(/^['"`]|['"`]$/g, "");
 }
@@ -332,6 +499,13 @@ function extractImports(
   filePath: string,
   imports: ImportRow[],
 ): void {
+  const other = OTHER_IMPORTS[langId]?.[node.type];
+  if (other) {
+    for (const target of other(node)) {
+      imports.push({ fromPath: filePath, toPathOrModule: target, line: node.startPosition.row + 1 });
+    }
+    return;
+  }
   const kind = IMPORT_NODE[langId];
   if (!kind) return;
 
@@ -407,6 +581,29 @@ function extractImports(
   }
 }
 
+const C_DECLARATOR_NAME = new Set(["identifier", "field_identifier"]);
+
+/** A def's own name node: the `name` field, or where a grammar puts it
+ *  instead (C/C++ in the declarator chain, Kotlin positionally). */
+function defNameNode(node: Node): Node | null {
+  const named = node.childForFieldName("name");
+  if (named) return named;
+  if (node.type === "function_definition") {
+    let cur: Node | null = node.childForFieldName("declarator");
+    while (cur) {
+      if (C_DECLARATOR_NAME.has(cur.type)) return cur;
+      if (cur.type === "qualified_identifier") return cur.childForFieldName("name");
+      cur = cur.childForFieldName("declarator");
+    }
+    return null;
+  }
+  return (
+    namedChildrenOf(node).find(
+      (c) => c.type === "simple_identifier" || c.type === "type_identifier",
+    ) ?? null
+  );
+}
+
 /**
  * Walk the tree once, tracking the enclosing def (for calls' `caller`) and
  * emitting a ref for every identifier/type/property leaf, excluding a def's
@@ -432,6 +629,7 @@ function extractRefsCallsImports(
   const imports: ImportRow[] = [];
 
   const callNodes = CALL_NODE[langId] ?? [];
+  const refLeaf = REF_LEAF[langId] ?? REF_LEAF.typescript;
 
   // Best-effort exclusion set: the exact source range of each def's own
   // "name" node, so its declaration site isn't double-counted as a ref to
@@ -455,7 +653,7 @@ function extractRefsCallsImports(
         return;
       }
     }
-    const nameNode = adapter.unwrap(node).childForFieldName("name");
+    const nameNode = defNameNode(adapter.unwrap(node));
     if (nameNode)
       defNameRanges.add(`${nameNode.startIndex}:${nameNode.endIndex}`);
   }
@@ -482,15 +680,19 @@ function extractRefsCallsImports(
 
     const callNode = callNodes.find((c) => c.type === node.type);
     if (callNode) {
-      const fnNode = node.childForFieldName(callNode.functionField);
+      const fnNode = callNode.functionField
+        ? node.childForFieldName(callNode.functionField)
+        : node.namedChild(0);
       const callee = fnNode ? calleeName(fnNode) : undefined;
       if (callee) {
+        const receiver = receiverOf(node, fnNode);
         calls.push({
           caller:
             nextStack.length > 0 ? nextStack[nextStack.length - 1] : "<module>",
           callee,
           path: filePath,
           line: node.startPosition.row + 1,
+          ...(receiver !== undefined ? { receiver } : {}),
         });
       }
     }
@@ -498,9 +700,8 @@ function extractRefsCallsImports(
     // Refs: every identifier-ish leaf, excluding the def's own
     // declaration-name node — see the global-xref rationale above.
     if (
-      (node.type === "identifier" ||
-        node.type === "type_identifier" ||
-        node.type === "property_identifier") &&
+      refLeaf.has(node.type) &&
+      node.childCount === 0 &&
       !defNameRanges.has(`${node.startIndex}:${node.endIndex}`)
     ) {
       refs.push({

@@ -151,12 +151,13 @@ export function login(user: string, pw: string): boolean {
   });
 
   it("flags crossFileGraphReliable=false for a language outside the tree-sitter-verified xref set", async () => {
-    const swiftPath = path.join(repo.dir, "widget.swift");
-    fs.writeFileSync(swiftPath, `func doThing() {\n  print("hi")\n}\n`);
+    // Swift and Kotlin joined the verified set in W22-01; prose never will.
+    const notePath = path.join(repo.dir, "widget.md");
+    fs.writeFileSync(notePath, `# Widget\n\nCall doThing() to start.\n`);
     await indexPath(repo.dir, dbHandle.db, fakeProvider);
 
     const packet = await evidencePacket(dbHandle.db, {
-      path: swiftPath,
+      path: notePath,
       line: 1,
     });
     expect(packet.crossFileGraphReliable).toBe(false);
