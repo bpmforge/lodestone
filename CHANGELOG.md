@@ -4,6 +4,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-02
+
 - **Kotlin and Swift**: `.kt`, `.kts` and `.swift` parse with the tree-sitter-wasms grammars. The chunker and graph see Kotlin classes, interfaces, objects and functions, and Swift classes, structs, enums, actors, extensions, protocols, `init` and functions.
 - **Graph from the tree for all 14 grammars**: refs, calls and imports for go, rust, java, c_sharp, ruby, php, c, cpp, kotlin and swift now come from the tree, not the regex tier, so refs are a cross-file xref there too and `isCrossFileGraphReliable()` is true for all of them. Imports cover Go import specs, Rust `use`, Java and C# imports/usings, Ruby `require`/`require_relative`, PHP `use`/`require`/`include`, C/C++ `#include`, Kotlin and Swift `import`.
 - **Call receivers**: `CallRow.receiver` (optional) holds the object or module a member call went through (`api.fetch()` -> `api`, `Helper::make()` -> `Helper`). Unqualified calls leave it unset.
